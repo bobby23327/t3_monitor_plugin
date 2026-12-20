@@ -1,0 +1,17 @@
+# Locally generated T3 Code custom frontends (built per machine from official ASAR archives)
+/6120/
+/6517/
+/[0-9][0-9][0-9][0-9]*/
+
+# Local development rollback snapshots
+/rollback-*/
+
+# Temporary test directories and atomic staging files
+/compat-test-*/
+/ui-test-*/
+*.tmp
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+node_modules/

@@ -1,0 +1,21 @@
+{
+  "name": "t3c-metrics",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only TPS, local fleet overview, parallel agent timeline, file conflict alert, and verification status plugin for T3 Code desktop.",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "detect": "node --experimental-vm-modules build.mjs --detect",
+    "install-plugin": "node --experimental-vm-modules build.mjs --install",
+    "update-plugin": "node --experimental-vm-modules build.mjs --update-plugin",
+    "verify": "node --experimental-vm-modules build.mjs --verify",
+    "test:unit": "node test.mjs && node test-widgets.mjs && node test-work.mjs && node test-performance.mjs && node test-fleet.mjs",
+    "test:compat": "node --experimental-vm-modules test-compat.mjs",
+    "test:ui": "node verify-ui.mjs",
+    "test:ui:source": "node --experimental-vm-modules verify-ui.mjs --source",
+    "test": "npm run test:unit && npm run test:compat"
+  }
+}
