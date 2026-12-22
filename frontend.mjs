@@ -7,8 +7,9 @@ import {bootDesktop} from './desktop-guard.mjs';
 import {createPluginSlot} from './plugin-slot.mjs';
 import * as nightly6120 from './adapters/6120.mjs';
 import * as nightly6517 from './adapters/6517.mjs';
+import * as nightly6546 from './adapters/6546.mjs';
 
-export const adapters = [nightly6517, nightly6120];
+export const adapters = [nightly6546, nightly6517, nightly6120];
 export const digest = data => createHash('sha256').update(data).digest('hex');
 export const pluginFile = 'assets/t3-plugins-v1.js';
 export const marker = '<!-- T3C plugin host v1 -->';
@@ -18,7 +19,7 @@ export function adapterFor(version) {
   return adapter;
 }
 
-export function pluginFiles(root,adapter=nightly6517,base='../') {
+export function pluginFiles(root,adapter=nightly6546,base='../') {
   const runs=fs.readFileSync(path.join(root,'runs.mjs'),'utf8');
   const logic='t3-runs-'+digest(runs).slice(0,16)+'.js';
   const fleet=fs.readFileSync(path.join(root,'fleet.mjs'),'utf8');
