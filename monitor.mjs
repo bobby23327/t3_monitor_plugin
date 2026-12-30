@@ -1,6 +1,7 @@
 // One read-only monitor per plugin host. No disk or network access.
 import {agentRows,checkType,conflicts,createReview,gantt,trackWait,workingRoot} from './runs.mjs';
 import {createFleet,dashboard} from './fleet.mjs';
+import {commandIndex} from './queue-store.mjs';
 const activeStates = new Set(['preparing','starting','running','waiting','pending']);
 const live = s => activeStates.has(s);
 const stamp = t => t == null ? NaN : typeof t === 'number' ? t : t.epochMilliseconds ?? Date.parse(t);
@@ -254,7 +255,7 @@ function collectItems(cache,items,run,turnId,providerId,filesOnly=false) {
       cache.text=null;
     }
     s=cache.history={runId,turnId,providerId,attempt,filesOnly,refs:[],ordinal:0,
-      audit:createReview(),compactCount:0,compacts:[],calls:[],pauses:[]};
+      audit:createReview(),compactCount:0,compacts:[],calls:[],pauses:[],cmdVersion:0};
   }
   for(let index=s.refs.length;index<items.length;index++){
     const i=items[index];
@@ -280,6 +281,7 @@ function collectItems(cache,items,run,turnId,providerId,filesOnly=false) {
     }
     if(tools.has(i.type)){
       s.calls.push(i);
+      if(i.type==='command_execution')s.cmdVersion++;
       s.intervals=null;
       s.tool=null;
     }else if(i.type==='compaction'){
@@ -415,6 +417,10 @@ export function createMonitor(observe, page, clock=globalThis, workspace, overvi
     if(!run||!live(run.status)){
       if(!e.listeners.size)e.cache={};
       conflicts.update(e.key,null);
+      if(e.cmdSig){
+        e.cmdSig=null;
+        commandIndex.update(e.target.environmentId,e.target.threadId,null);
+      }
       return;
     }
     const files=summary?.review.files??collectItems(e.cache,p.turnItems,run,null,null,true).review.files;
@@ -425,6 +431,27 @@ export function createMonitor(observe, page, clock=globalThis, workspace, overvi
       e.rootRun=root?run.id:null;
     }
     conflicts.update(e.key,{runId:run.id,env:e.target.environmentId,title:p.thread.title||'未命名会话',root:e.root,files});
+    const hist=e.cache.history;
+    if(hist&&!hist.filesOnly&&hist.cmdVersion){
+      const sig=`${run.id}:${hist.cmdVersion}`;
+      if(e.cmdSig!==sig){
+        e.cmdSig=sig;
+        const cmds=[];
+        for(let i=hist.calls.length-1;i>=0&&cmds.length<12;i--){
+          const c=hist.calls[i];
+          if(c.type==='command_execution'&&typeof c.input==='string'&&c.input){
+            cmds.push({id:c.id,input:c.input,norm:c.input.toLowerCase()});
+          }
+        }
+        cmds.reverse();
+        commandIndex.update(e.target.environmentId,e.target.threadId,{
+          title:p.thread.title||'未命名会话',
+          parentThreadId:p.thread.delegatedFrom?.threadId??p.thread.lineage?.parentThreadId??null,
+          sig,
+          commands:cmds
+        });
+      }
+    }
   }
   function sample(e,now,promoting=false) {
     let m=e.snapshot?.info;
@@ -600,6 +627,10 @@ export function createMonitor(observe, page, clock=globalThis, workspace, overvi
   function release(e){
     entries.delete(e.key);
     conflicts.update(e.key,null);
+    if(e.cmdSig){
+      e.cmdSig=null;
+      commandIndex.update(e.target.environmentId,e.target.threadId,null);
+    }
     e.stop();
   }
   function running(groups) {
@@ -643,6 +674,10 @@ export function createMonitor(observe, page, clock=globalThis, workspace, overvi
         e.blocked=false;
         for(const row of e.workers?.values()??[])row.since=null;
         conflicts.update(e.key,null);
+        if(e.cmdSig){
+          e.cmdSig=null;
+          commandIndex.update(e.target.environmentId,e.target.threadId,null);
+        }
         e.dirty=true;
       }
     }else{

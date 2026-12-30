@@ -8,8 +8,9 @@ import {createPluginSlot} from './plugin-slot.mjs';
 import * as nightly6120 from './adapters/6120.mjs';
 import * as nightly6517 from './adapters/6517.mjs';
 import * as nightly6546 from './adapters/6546.mjs';
+import * as nightly6746 from './adapters/6746.mjs';
 
-export const adapters = [nightly6546, nightly6517, nightly6120];
+export const adapters = [nightly6746, nightly6546, nightly6517, nightly6120];
 export const digest = data => createHash('sha256').update(data).digest('hex');
 export const pluginFile = 'assets/t3-plugins-v1.js';
 export const marker = '<!-- T3C plugin host v1 -->';
@@ -19,18 +20,24 @@ export function adapterFor(version) {
   return adapter;
 }
 
-export function pluginFiles(root,adapter=nightly6546,base='../') {
+export function pluginFiles(root,adapter=nightly6746,base='../') {
   const runs=fs.readFileSync(path.join(root,'runs.mjs'),'utf8');
   const logic='t3-runs-'+digest(runs).slice(0,16)+'.js';
   const fleet=fs.readFileSync(path.join(root,'fleet.mjs'),'utf8');
   const data='t3-fleet-'+digest(fleet).slice(0,16)+'.js';
   const overview=fs.readFileSync(path.join(root,'overview.mjs'),'utf8');
   const board='t3-overview-'+digest(overview).slice(0,16)+'.js';
+  const qStore=fs.readFileSync(path.join(root,'queue-store.mjs'),'utf8');
+  const qStoreFile='t3-queue-store-'+digest(qStore).slice(0,16)+'.js';
+  const qBar=fs.readFileSync(path.join(root,'queue-bar.mjs'),'utf8');
+  const qBarFile='t3-queue-bar-'+digest(qBar).slice(0,16)+'.js';
   const core = fs.readFileSync(path.join(root, 'monitor.mjs'), 'utf8')
     .replace("from './runs.mjs'", "from './"+logic+"'")
-    .replace("from './fleet.mjs'", "from './"+data+"'");
+    .replace("from './fleet.mjs'", "from './"+data+"'")
+    .replace("from './queue-store.mjs'", "from './"+qStoreFile+"'");
   assert.ok(core.includes(data),'Missing dashboard import');
   assert.ok(core.includes(logic),'Missing run analysis import');
+  assert.ok(core.includes(qStoreFile),'Missing queue store import');
   const work=fs.readFileSync(path.join(root,'work.mjs'),'utf8');
   const panel='t3-work-'+digest(work).slice(0,16)+'.js';
   const ui = fs.readFileSync(path.join(root, 'metrics.mjs'), 'utf8');
@@ -41,11 +48,22 @@ export function pluginFiles(root,adapter=nightly6546,base='../') {
 import {createPluginApi} from "./${file}";
 import {createOverview} from "./${board}";
 import {createWork} from "./${panel}";
-import {createWidgets} from "./${views}";\n${ui}
+import {createWidgets} from "./${views}";
+import {createQueueStore} from "./${qStoreFile}";
+import {createQueueBar} from "./${qBarFile}";\n${ui}
+let sharedQueueStore;
+function getQueueStore() {
+  if (sharedQueueStore === undefined) {
+    sharedQueueStore = typeof createQueueHost === 'function' ? createQueueStore(createQueueHost()) : null;
+  }
+  return sharedQueueStore;
+}
 export function activate(host) {
   const api = createPluginApi({...host,workspace:localWorkspace(host.workspace)});
-  const widgets = createWidgets(api,createOverview(api));
+  const queueStore = host.queueStore ?? getQueueStore();
+  const widgets = createWidgets(api,createOverview(api),queueStore);
   Object.assign(widgets,createWork(api,widgets.locate));
+  widgets.queue = queueStore ? createQueueBar({React:host.React,queueStore,locate:widgets.locate}) : () => null;
   const Metrics = createMetrics(api,widgets);
   return function Surface(props) {
     return host.React.createElement(props.surface ? widgets[props.surface] : Metrics,props);
@@ -55,13 +73,16 @@ export function activate(host) {
   new SourceTextModule(runs);
   new SourceTextModule(fleet);
   new SourceTextModule(overview);
+  new SourceTextModule(qStore);
+  new SourceTextModule(qBar);
   new SourceTextModule(work);
   new SourceTextModule(core);
   new SourceTextModule(widgets);
   new SourceTextModule(entry);
   // Publish the immutable dependency first and switch the entry in one rename.
   return new Map([['assets/'+data,Buffer.from(fleet)],['assets/'+board,Buffer.from(overview)],
-    ['assets/'+logic,Buffer.from(runs)],['assets/'+panel,Buffer.from(work)],
+    ['assets/'+logic,Buffer.from(runs)],['assets/'+qStoreFile,Buffer.from(qStore)],
+    ['assets/'+qBarFile,Buffer.from(qBar)],['assets/'+panel,Buffer.from(work)],
     ['assets/' + file, Buffer.from(core)], ['assets/'+views,Buffer.from(widgets)], [pluginFile, Buffer.from(entry)]]);
 }
 

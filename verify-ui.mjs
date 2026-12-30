@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import {execFileSync} from 'node:child_process';
-import * as adapter from './adapters/6546.mjs';
+import * as adapter from './adapters/6746.mjs';
 import {createPluginSlot} from './plugin-slot.mjs';
 const root=fs.realpathSync.native(import.meta.dirname);
 const frontDir=path.join(root,adapter.directory);
@@ -22,8 +22,8 @@ const html='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Secur
 window.onerror=(m,f,l,c)=>out.textContent=[m,f,l,c].join(' ');
 window.onunhandledrejection=e=>out.textContent=e.reason.stack;
 const createSlot=${createPluginSlot.toString()};
-out.textContent="start";import {RU as SH,Oz as hH,SO as aD} from '${front+adapter.react}';
-import {Ob as tS,Nb as aS,sb as Wp,kb as nS} from '${front+adapter.store}';
+out.textContent="start";import {KK as SH,vH as hH,TA as aD} from '${front+adapter.react}';
+import {nS as tS,sS as aS,Fx as Wp,rS as nS} from '${front+adapter.store}';
 if(typeof nS.environmentThreadsAtom!=='function')throw Error('Missing environment threads');
 if(!aS||typeof Wp.projectAtom!=='function'||typeof tS.threadAtom!=='function'||typeof aD.subscribe!=='function'||typeof aD.get!=='function')throw Error('Missing thread store');
 out.textContent="modules";import * as chat from '${front+adapter.chat}';
@@ -310,6 +310,165 @@ if(listeners.size)throw Error('leaked history subscription');
  if(attached!==9||dropped!==0||watches!==1)throw Error('churn '+attached+' / '+dropped+' / '+watches);
  switching.unmount();await Promise.resolve();
  if(sources.size||dropped!==9)throw Error('final release after switch');
+}
+// Verify 2-row cross-machine Global Queue Ribbon, hover spotlight + smooth scroll, blocker X-Ray,
+// reverse hover, dual-track/cluster/swimlane/drawer/collapse controls, and sidebar queue badge.
+{
+  const qListeners = new Set();
+  const qBadgeListeners = new Map();
+  const pinned = new Set();
+  const winRun = {
+    key: 'env-win:j1', id: 'j1', source: 'jobq', lane: 'cpu-build', state: 'running', stage: 'compile',
+    slug: 'shadows', label: 'build shadows', environmentId: 'env-win', hostLabel: 'bobby217558',
+    hostShortLabel: 'bobby217558', hostShort: 'W', hostConnected: true, transport: '本机直连',
+    run_s: 42, wait_s: 2, eta_s: 25, granted_jobs: 16, gpu_mode: 'none',
+    progress: { current: 64, total: 100, pct: 64, unit: 'objs' },
+    tail_lines: ['[64/100] Building CXX object shadow_pass.cpp.obj'],
+    blockerKeys: [], blocker_reason: null,
+    attr: { threadId: 't1', rootThreadId: 't1', rootTitle: '阴影重构', itemKey: 'env-win:t1', targetItemKey: 'env-win:t1', color: '#5098f6' }
+  };
+  const winQueued = {
+    key: 'env-win:j2', id: 'j2', source: 'jobq', lane: 'cpu-build', state: 'queued', stage: 'test',
+    slug: 'unit-a', label: 'ctest unit-a', environmentId: 'env-win', hostLabel: 'bobby217558',
+    hostShortLabel: 'bobby217558', hostShort: 'W', hostConnected: true, transport: '本机直连',
+    run_s: 0, wait_s: 15, granted_jobs: 0, gpu_mode: 'none',
+    blockerKeys: ['env-win:j1'], blocker_reason: '等待 shadows 释放 CPU 构建槽位',
+    tail_lines: [], attr: { threadId: 't2', rootThreadId: 't2', rootTitle: '物理单测', itemKey: 'env-win:t2', targetItemKey: 'env-win:t2', color: '#26ad83' }
+  };
+  const macRun = {
+    key: 'env-mac:m1', id: 'm1', source: 'jobq', lane: 'gpu-exclusive', state: 'running', stage: 'shader',
+    slug: 'metal-fx', label: 'metal shader build', environmentId: 'env-mac', hostLabel: '1234的MacBook Pro',
+    hostShortLabel: 'Mac', hostShort: 'M', hostConnected: true, transport: 'T3 Connect',
+    run_s: 18, wait_s: 0, granted_jobs: 8, gpu_mode: 'exclusive',
+    progress: { pct: 50 }, tail_lines: ['Compiling Metal shaders...'], blockerKeys: [],
+    attr: { threadId: 't9', rootThreadId: 't9', rootTitle: 'Mac 渲染验证', itemKey: 'env-mac:t9', targetItemKey: 'env-mac:t9', color: '#a78bfa' }
+  };
+  let qSnap = {
+    visible: true,
+    hosts: [
+      { environmentId: 'env-win', label: 'bobby217558', shortLabel: 'bobby217558', short: 'W', primary: true, transport: '本机直连', connected: true, hasSnapshot: true, cpuPool: 24, cpuUsed: 16, gpuState: 'idle', ramAvailGb: '16.0G', drainingForBench: false, leaseProtectedWaiting: false },
+      { environmentId: 'env-mac', label: '1234的MacBook Pro', shortLabel: 'Mac', short: 'M', primary: false, transport: 'T3 Connect', connected: true, hasSnapshot: true, cpuPool: 12, cpuUsed: 8, gpuState: 'exclusive', ramAvailGb: '12.0G', drainingForBench: false, leaseProtectedWaiting: false }
+    ],
+    items: [winRun, winQueued, macRun],
+    badges: new Map([[JSON.stringify(['env-win', 't1']), { running: winRun, queued: 0, waitingLease: 0, stalled: false }]]),
+    notifications: [],
+    pinnedKeys: pinned
+  };
+  const mockQueueStore = {
+    get: () => qSnap,
+    subscribe(fn) { qListeners.add(fn); return () => qListeners.delete(fn); },
+    readBadge: k => qSnap.badges.get(k) ?? null,
+    listenBadge(k, fn) { let s = qBadgeListeners.get(k); if (!s) qBadgeListeners.set(k, s = new Set()); s.add(fn); return () => s.delete(fn); },
+    togglePin(k) { pinned.has(k) ? pinned.delete(k) : pinned.add(k); qSnap = { ...qSnap }; qListeners.forEach(fn => fn()); },
+    dismissNotification() {}
+  };
+  const QPlugin = mod.activate({ apiVersion: 1, React: react, queueStore: mockQueueStore });
+  const navCalls = [];
+  const scrollCalls = [];
+  const qRoot = hH().createRoot(document.getElementById('app'));
+  qRoot.render(h('div', {
+    'data-t3-queue-shell': '',
+    style: {
+      display: 'flex', flexDirection: 'column', height: '100dvh', width: '100%', minHeight: 0, overflow: 'hidden',
+      '--workspace-topbar-height': '40px', '--workspace-controls-left': '16px',
+      '--workspace-controls-right': '150px', '--workspace-titlebar-control-size': '28px'
+    }
+  },
+    h('style', null, 'body{margin:0}.sim-inset{height:100dvh;display:flex;flex-direction:column;justify-content:space-between;flex:1}'),
+    h(QPlugin, { surface: 'queue', navigate: (e, t) => navCalls.push([e, t]), threadItemKey: (e, t) => e + ':' + t }),
+    h('div', { 'data-slot': 'sidebar-wrapper', style: { display: 'flex', flex: '1 1 0%', minHeight: 0, height: 'auto', position: 'relative' } },
+      h('div', { 'data-slot': 'sidebar-container', style: { width: 220 } },
+        h('div', { 'data-thread-item': 'env-win:t1', ref: el => { if (el) el.scrollIntoView = opts => scrollCalls.push(opts); } },
+          h(QPlugin, { surface: 'status', state: 'working', thread: { environmentId: 'env-win', id: 't1', latestRun: { runId: 'r1', status: 'running' } }, fallback: 'native' })),
+        h('div', { 'data-thread-item': 'env-mac:t9' }, 'Mac 渲染验证')),
+      h('main', { 'data-slot': 'sidebar-inset', className: 'sim-inset' },
+        h('div', null, 'messages'),
+        h('button', { id: 'sim-send-btn', type: 'button', style: { height: 32 } }, '发送')))));
+  await wait(80);
+  const bar = $('[data-t3-queue-bar="expanded"]');
+  if (!bar || !bar.querySelector('.qb-meta') || !bar.querySelector('.qb-track-row')) throw Error('2-row queue bar missing');
+  if (!$('[data-t3-status="编译 64%"]')) throw Error('sidebar queue badge missing');
+  // Verify top controls sit cleanly centered clear of left sidebar toggle & right WCO + panel controls,
+  // and bottom composer send button stays 100% inside the viewport height.
+  const shellRect = $('[data-t3-queue-shell]').getBoundingClientRect();
+  const metaBtns = Array.from(bar.querySelectorAll('.qb-meta button'));
+  if (!metaBtns.length) throw Error('meta buttons missing');
+  for (const btn of metaBtns) {
+    const r = btn.getBoundingClientRect();
+    if (r.left < 70 || r.right > shellRect.right - 290) {
+      throw Error('top control overlaps window chrome: ' + btn.textContent + ' left=' + r.left + ' right=' + r.right + ' shellRight=' + shellRect.right);
+    }
+  }
+  const sendRect = $('#sim-send-btn').getBoundingClientRect();
+  if (sendRect.bottom > shellRect.bottom + 1) {
+    throw Error('bottom composer send button clipped: sendBottom=' + sendRect.bottom + ' shellBottom=' + shellRect.bottom);
+  }
+  // Hover queued job -> blocker X-Ray + hover peek
+  const qPill = bar.querySelector('[data-t3-queue-pill="j2"]');
+  qPill.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  await wait(50);
+  if (!$('[data-t3-queue-peek="j2"]')) throw Error('hover peek missing');
+  if (!bar.querySelector('[data-t3-queue-pill="j1"].blocker')) throw Error('blocker X-Ray missing');
+  // Hover running job -> sidebar spotlight + smooth scrollIntoView
+  const rPill = bar.querySelector('[data-t3-queue-pill="j1"]');
+  rPill.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  await wait(50);
+  if ($('[data-thread-item="env-win:t1"]').getAttribute('data-t3-queue-spot') !== 'true') throw Error('sidebar spotlight missing');
+  if (scrollCalls.length < 1 || scrollCalls[0]?.block !== 'nearest') throw Error('smooth auto-scroll missing');
+  // Click navigates to thread; Alt+Click opens in-place read-only log drawer
+  rPill.click();
+  await wait(30);
+  if (navCalls.length !== 1 || navCalls[0][0] !== 'env-win' || navCalls[0][1] !== 't1') throw Error('queue click navigation failed');
+  rPill.dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true }));
+  await wait(40);
+  if (!$('[data-t3-queue-drawer="j1"]')) throw Error('in-place log drawer missing');
+  // Reverse hover from sidebar row highlights matching capsule
+  $('[data-thread-item="env-mac:t9"]').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  await wait(40);
+  if (!bar.querySelector('[data-t3-queue-pill="m1"].match') || !bar.querySelector('[data-t3-queue-pill="j1"].dimmed')) throw Error('reverse hover failed');
+  // Dual-track, swimlane & collapse toggles
+  Array.from(bar.querySelectorAll('button')).find(b => b.textContent === '双机双轨').click();
+  await wait(30);
+  if (bar.querySelectorAll('.qb-track-row').length !== 2) throw Error('dual-track toggle failed');
+  Array.from(bar.querySelectorAll('button')).find(b => b.textContent.startsWith('泳道')).click();
+  await wait(30);
+  if (!$('[data-t3-queue-swim="open"]')) throw Error('swimlane panel failed');
+  Array.from(bar.querySelectorAll('button')).find(b => b.textContent === '收起').click();
+  await wait(30);
+  const collapsedBar = $('[data-t3-queue-bar="collapsed"]');
+  if (!collapsedBar) throw Error('collapse mode failed');
+  for (const btn of collapsedBar.querySelectorAll('button')) {
+    const r = btn.getBoundingClientRect();
+    if (r.left < 70 || r.right > shellRect.right - 290) {
+      throw Error('collapsed control overlaps window chrome: ' + btn.textContent);
+    }
+  }
+  // Stale snapshot warning badge, capsule marker, and peek danger banner.
+  qSnap = {
+    ...qSnap,
+    hosts: qSnap.hosts.map(x => x.environmentId === 'env-win'
+      ? { ...x, snapshotStale: true, snapshotAgeMs: 95_000, daemonRunning: false }
+      : x),
+    items: qSnap.items.map(it => it.environmentId === 'env-win'
+      ? { ...it, hostSnapshotStale: true, hostDaemonRunning: false, snapshotAgeMs: 95_000 }
+      : it)
+  };
+  qListeners.forEach(fn => fn());
+  await wait(40);
+  const expandBtn = Array.from($('[data-t3-queue-bar="collapsed"]').querySelectorAll('button')).find(b => b.textContent.includes('队列'));
+  expandBtn.click();
+  await wait(40);
+  if (!$('[data-t3-queue-stale="env-win"]')) throw Error('stale snapshot top badge missing');
+  const stalePill = $('[data-t3-queue-pill="j1"]');
+  if (!stalePill || !stalePill.classList.contains('stale') || !stalePill.textContent.includes('停更')) {
+    throw Error('stale pill indicator missing');
+  }
+  stalePill.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  await wait(50);
+  if (!$('[data-t3-queue-peek-stale="j1"]')) throw Error('stale peek warning banner missing');
+  qRoot.unmount();
+  await Promise.resolve();
+  if (qListeners.size !== 0) throw Error('queue store listener leaked');
 }
 // Both import failures and component failures must leave the host control working.
 const faults=[

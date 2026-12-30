@@ -13,6 +13,24 @@ const clock = at => {
   return number(d.getTime())?String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'):'';
 };
 
+const QUEUE_STAGE_SHORT = {
+  compile: '编译', configure: '配置', link: '链接', shader: '着色器',
+  gpu: 'GPU', play: '试玩', bench: '基准', test: '测试', lease: '租约'
+};
+
+export function queueBadgeLabel(badge) {
+  if (!badge) return null;
+  if (badge.running) {
+    if (badge.stalled || badge.running.stalled) return ['静默', 'wait'];
+    const st = QUEUE_STAGE_SHORT[badge.running.stage] || '队列';
+    const pct = badge.running.progress?.pct;
+    return [Number.isFinite(pct) ? `${st} ${Math.round(pct)}%` : `${st}中`, 'active'];
+  }
+  if (badge.waitingLease > 0) return ['等租约', 'wait'];
+  if (badge.queued > 0) return [`排 ×${badge.queued}`, 'normal'];
+  return null;
+}
+
 export function statusLabel(thread,state,hint) {
   const run=thread.latestRun;
   const observed=run?.runId!=null&&hint?.id===run.runId?hint:null;
@@ -132,7 +150,8 @@ const flat={color:'inherit',background:'transparent',border:0,padding:0,cursor:'
 const flex={display:'flex',alignItems:'center'};
 const between={...flex,justifyContent:'space-between',gap:6};
 const mono={fontVariantNumeric:'tabular-nums',whiteSpace:'nowrap'};
-export function createWidgets({React,activity,checkCommand,monitor,conflicts},Overview) {
+const noopSub=()=>()=>{}, nullSnap=()=>null;
+export function createWidgets({React,activity,checkCommand,monitor,conflicts},Overview,queueStore=null) {
   const {createElement:h,useMemo,useState,useRef,useEffect,useLayoutEffect,useSyncExternalStore}=React;
   function glyph(name,size=14) {
     return h('svg',{width:size,height:size,viewBox:'0 0 20 20',fill:'none',stroke:'currentColor',strokeWidth:1.6,
@@ -145,16 +164,20 @@ export function createWidgets({React,activity,checkCommand,monitor,conflicts},Ov
     const hint=useSyncExternalStore(listen,()=>activity.read(key));
     const onFiles=useMemo(()=>notify=>conflicts.listen(key,notify),[key]);
     const shared=useSyncExternalStore(onFiles,()=>conflicts.read(key));
+    const onQueue=useMemo(()=>queueStore?notify=>queueStore.listenBadge(key,notify):noopSub,[key]);
+    const qBadge=useSyncExternalStore(onQueue,queueStore?()=>queueStore.readBadge(key):nullSnap);
     const collision=shared?.some(c=>c.owners.some(o=>o.key===key&&o.runId===thread.latestRun?.runId));
     const priority=['approval','input','action','request','limited','failed'].includes(state);
     const failed=hint?.id===thread.latestRun?.runId&&hint?.check==='failed';
+    const qStatus=queueBadgeLabel(qBadge);
     const status=priority?statusLabel(thread,state,hint):collision?['同文件 '+shared.length,'error']:
-      failed?['验证失败','error']:statusLabel(thread,state,hint);
+      failed?['验证失败','error']:qStatus??statusLabel(thread,state,hint);
     if(!status)return fallback;
     const [label,tone]=status;
+    const qTitle=qStatus&&qBadge?(qBadge.running?`队列任务：${qBadge.running.label}`:`排队中：${qBadge.waitingLease?qBadge.waitingLease+' 项等租约 ':''}${qBadge.queued?qBadge.queued+' 项排队':''}`.trim()):null;
     return h('span',{'data-t3-status':label,
       title:collision?shared.map(c=>c.path+' · '+c.owners.map(o=>o.title).join(' / ')).join('\n'):
-        label==='待复验'?'本轮验证成功后又有文件改动，尚未观察到该项的新验证':label,
+        qTitle??(label==='待复验'?'本轮验证成功后又有文件改动，尚未观察到该项的新验证':label),
       style:{...mono,color:colors[tone],fontWeight:550,fontSize:'11px',padding:'1px 5px',lineHeight:'16px',
         background:'color-mix(in srgb, currentColor 11%, transparent)',borderRadius:5}},label);
   }

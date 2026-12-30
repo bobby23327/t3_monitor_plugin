@@ -77,7 +77,7 @@ console.log('Desktop gate passed: same, newer, unknown, failed, timeout, entry e
 const temp = fs.mkdtempSync(path.join(root,'compat-test-'));
 try {
   fs.mkdirSync(path.join(temp,'adapters'));
-  for(const name of ['build.mjs','frontend.mjs','desktop-guard.mjs','plugin-slot.mjs','monitor.mjs','metrics.mjs','widgets.mjs','work.mjs','runs.mjs','fleet.mjs','overview.mjs','adapters/6120.mjs','adapters/6517.mjs','adapters/6546.mjs']){
+  for(const name of ['build.mjs','frontend.mjs','desktop-guard.mjs','plugin-slot.mjs','monitor.mjs','metrics.mjs','widgets.mjs','work.mjs','runs.mjs','fleet.mjs','overview.mjs','queue-store.mjs','queue-bar.mjs','adapters/6120.mjs','adapters/6517.mjs','adapters/6546.mjs','adapters/6746.mjs']){
     fs.copyFileSync(path.join(root,name),path.join(temp,name));
   }
   const dir = path.join(temp,a.directory);
@@ -91,7 +91,7 @@ try {
   const before = [snapshot(index),snapshot(chat)];
   const run=()=>execFileSync(process.execPath,['--experimental-vm-modules','build.mjs','--update-plugin'],{
     cwd:temp,windowsHide:true,encoding:'utf8',stdio:'pipe',env:{...process.env,LOCALAPPDATA:temp,T3C_RESOURCES:temp,NODE_NO_WARNINGS:'1'}});
-  assert.match(run(),/7 plugin files updated/);
+  assert.match(run(),/9 plugin files updated/);
   const original=snapshot(entry);
   assert.match(run(),/0 plugin files updated/);
   assert.deepEqual(snapshot(entry),original);

@@ -64,10 +64,19 @@ function archive(resources,name) {
     }
   }
   walk(JSON.parse(read(16,head.readUInt32LE(12))).files,'');
+  const unpackedDir = path.resolve(resources, name + '.asar.unpacked');
   return {index, close:()=>fs.closeSync(fd), get(p) {
     const entry = index.get(p);
-    assert.ok(entry && !entry.unpacked, p);
-    const b = read(start+Number(entry.offset),entry.size);
+    assert.ok(entry, p);
+    let b;
+    if (entry.unpacked) {
+      const unpackedPath = path.resolve(unpackedDir, ...p.split('/'));
+      assert.ok(unpackedPath.startsWith(unpackedDir + path.sep), p);
+      b = fs.readFileSync(unpackedPath);
+    } else {
+      b = read(start+Number(entry.offset),entry.size);
+    }
+    assert.equal(b.length, entry.size, p);
     assert.equal(digest(b), entry.integrity.hash, p);
     return b;
   }};
