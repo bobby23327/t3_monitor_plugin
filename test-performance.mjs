@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createMonitor,summarize,activity} from './monitor.mjs';
 import {createConflictIndex,conflicts} from './runs.mjs';
+import {commandIndex} from './queue-store.mjs';
 
 const target=id=>({environmentId:'local',threadId:String(id)});
 const key=id=>activity.key(target(id));
@@ -62,7 +63,7 @@ function harness(create,data,visible=data.length) {
   p.turnItems.push({...check,id:'retry',startedAt:2000,completedAt:2200});
   assert.equal(compare().review.status,'passed');
   p.turnItems.push({type:'compaction',runId:'r',status:'completed',startedAt:1900,completedAt:2300});
-  assert.equal(compare().reported.waitMs,700);
+  assert.equal(compare().reported.waitMs,400);
   p.turnItems=p.turnItems.with(0,{...check,exitCode:1}).with(1,edit('other.cs')).with(2,text('输出继续'));
   assert.deepEqual(compare().review.files,['other.cs']);
   p.turnItems=p.turnItems.slice(0,3);
@@ -76,6 +77,40 @@ function harness(create,data,visible=data.length) {
   p.runs=[{...run,status:'rolled_back'},{...run,id:'next'}];
   assert.equal(compare().review.status,null);
   p.runs=[];p.turnItems=[{...text('native'),providerTurnId:'turn'}];compare();
+}
+
+// A stable projection must not touch array indices. Replacing its tail
+// still has to notice a middle rewrite in the same batch.
+{
+  let itemReads=0,usageReads=0;
+  const items=[...Array.from({length:20000},(_,id)=>({id,runId:'old',type:'reasoning'})),
+    edit('old.cs'),text('starting')];
+  const history=Array.from({length:500},(_,id)=>({...turn,id:'history-'+id,
+    get turnTokenUsage(){
+      usageReads++;
+      return {inputTokens:2,cachedInputTokens:1,outputTokens:1,reasoningTokens:0,usageStatus:'complete'};
+    }
+  }));
+  const last={...turn,turnTokenUsage:{inputTokens:1,cachedInputTokens:0,outputTokens:1,usageStatus:'complete'}};
+  const p={...projection(0,new Proxy(items,{get(target,key,receiver){
+    if(typeof key==='string'&&/^\d+$/.test(key))itemReads++;
+    return Reflect.get(target,key,receiver);
+  }})),providerTurns:[...history,last]};
+  const cache={};
+  assert.equal(summarize(p,3000,null,cache).input,1001);
+  itemReads=usageReads=0;
+  const current=summarize(p,3100,null,cache);
+  assert.equal(current.input,1001);
+  assert.equal(itemReads,0);
+  assert.equal(usageReads,0);
+  p.providerTurns=p.providerTurns.with(-1,{...last,turnTokenUsage:{...last.turnTokenUsage,inputTokens:5}});
+  assert.equal(summarize(p,3200,null,cache).input,1005);
+  assert.equal(usageReads,0);
+  p.providerTurns=p.providerTurns.with(10,{...last,id:'replaced'});
+  p.turnItems=items.with(-2,edit('new.cs')).with(-1,text('starting now'));
+  const result=summarize(p,3300,null,cache);
+  assert.equal(result.input,1004);
+  assert.deepEqual(result.review.files,['new.cs']);
 }
 
 // Instrument event fields, not wall time. Text-only updates must not re-read
@@ -160,6 +195,61 @@ function harness(create,data,visible=data.length) {
   assert.deepEqual(after,summarize(p,2300));
 }
 
+// Same-sized command batches must refresh queue attribution when a
+// recent command changes. Events older than the 12-command window are ignored.
+{
+  const items=Array.from({length:13},(_,i)=>({...check,id:'command-'+i,input:'npm test -- '+i,startedAt:1300+i}));
+  const data=[projection(0,items)];
+  const h=harness(createMonitor,data);
+  const record=()=>commandIndex.forEnvironment('local').find(rec=>rec.threadId==='0');
+  assert.deepEqual(record().commands.map(c=>c.id),items.slice(1).map(c=>c.id));
+  let notifications=0;
+  const stop=commandIndex.subscribe(()=>notifications++);
+  data[0].turnItems=items.with(0,{...items[0],input:'npm run build'});
+  h.push(0);h.tick();
+  assert.equal(notifications,0);
+  data[0].turnItems=data[0].turnItems.with(1,{...items[1],input:'npm run lint'});
+  h.push(0);h.tick();
+  assert.equal(notifications,1);
+  assert.equal(record().commands[0].norm,'npm run lint');
+  data[0].turnItems=data[0].turnItems.with(1,{...items[1],id:'replacement',input:'npm run lint'});
+  h.push(0);h.tick();
+  assert.equal(notifications,2);
+  assert.equal(record().commands[0].id,'replacement');
+  data[0].turnItems=[text('commands rolled back')];
+  h.push(0);h.tick();
+  assert.equal(record(),undefined);
+  assert.equal(notifications,3);
+  stop();
+  h.close();
+}
+
+// A long request can accumulate many short waits with no usage report.
+// The folded waits still contribute their full time when the report arrives.
+{
+  const noUsage={...turn,tokenUsage:undefined};
+  const data=[{...projection(0,[]),providerTurns:[noUsage]}];
+  const h=harness(createMonitor,data);
+  const count=96;
+  for(let i=0;i<count;i++){
+    data[0].runs=[{...run,status:'waiting'}];h.push(0);h.tick();
+    data[0].runs=[run];h.push(0);h.tick();
+  }
+  const at=3000+count*1000;
+  const waitMs=count*500;
+  const report=(updatedAt,outputTokens)=>{
+    data[0].providerTurns=[{...turn,tokenUsage:{updatedAt,outputTokens,reasoningOutputTokens:0}}];
+    h.push(0);h.tick();
+    return h.get().reported;
+  };
+  const first=report(at,(at-turn.startedAt-waitMs)/10);
+  assert.equal(first.waitMs,waitMs);
+  assert.equal(first.waitTruncated,true);
+  assert.equal(first.rate,100);
+  assert.deepEqual(report(at+1000,100),{from:at,at:at+1000,ms:1000,waitMs:0,output:100,reasoning:0,rate:100});
+  h.close();
+}
+
 // Multiple collisions, renames, aliases, title changes, environment and worktree moves.
 {
   const idx=createConflictIndex(),root='F:/repo';
@@ -169,11 +259,21 @@ function harness(create,data,visible=data.length) {
   update('a',['a.cs','A.cs','b.cs']);update('b',['a.cs']);update('c',['b.cs']);
   const c=idx.read('c');
   assert.equal(idx.all().length,2);
+  assert.equal(allChanges,0);
+  await Promise.resolve();
+  assert.equal(allChanges,1);
+  assert.equal(cChanges,1);
   update('a',['a.cs','A.cs','b.cs','other.cs']);
-  assert.equal(idx.read('c'),c);assert.equal(allChanges,2);
+  await Promise.resolve();
+  assert.equal(idx.read('c'),c);
+  assert.equal(allChanges,1);
+  update('b',['a.cs'],{title:'transitional',runId:'r2'});
   update('b',['a.cs'],{title:'new',runId:'r2'});
   assert.equal(idx.read('a')[0].owners[1].title,'new');
-  assert.equal(idx.read('c'),c);assert.equal(cChanges,1);
+  assert.equal(idx.read('c'),c);
+  await Promise.resolve();
+  assert.equal(allChanges,2);
+  assert.equal(cChanges,1);
   update('b',['a.cs'],{env:'remote'});assert.equal(idx.all().length,1);
   update('b',['a.cs'],{root:'F:/copy'});assert.equal(idx.all().length,1);
   update('b',['a.cs']);assert.equal(idx.all().length,2);
@@ -182,7 +282,7 @@ function harness(create,data,visible=data.length) {
   idx.update('b',null);assert.equal(idx.all().length,0);assert.equal(idx.read('c'),undefined);
   idx.update('c',null);offC();offAll();
 }
-console.log('Passed: incremental equivalence, bounded text work, rollback, hidden windows, history reuse and isolated conflict notifications.');
+console.log('Passed: incremental equivalence, long histories, command attribution, folded waits and batched conflict notifications.');
 
 // Optional comparison against the exact source saved before the upgrade.
 // Keep machine-dependent timings out of the deterministic checks above.

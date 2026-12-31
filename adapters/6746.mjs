@@ -12,8 +12,14 @@ export const react = 'assets/ownerWindow-BGFSSmjz.js';
 // Read the desktop keep-alive store, linked T3 Connect environments, projects,
 // host resources, and read-only project file RPCs through T3 Code's own runtime.
 export function localBindings(base){
-  return `import {TA as registry,Ta as catalog,Dt as conn,gM as runQuery,oi as serverQueries,Pj as makeRef,Ij as keyOfRef} from "${base+react}";
-import {rS as shells,Fx as projects,Lx as projectFiles} from "${base+store}";
+  return queueBindings(base + react, base + store,
+    'TA as registry,Ta as catalog,Dt as conn,gM as runQuery,oi as serverQueries,Pj as makeRef,Ij as keyOfRef',
+    'rS as shells,Fx as projects,Lx as projectFiles');
+}
+
+export function queueBindings(reactPath, storePath, reactImports, storeImports) {
+  return `import {${reactImports}} from "${reactPath}";
+import {${storeImports}} from "${storePath}";
 function localWorkspace(workspace){
   if(!workspace?.watchRunning||workspace.watchThreads)return workspace;
   return {...workspace,
@@ -67,8 +73,9 @@ function createQueueHost(){
         notify(res?._tag==='Success'?res.value:null);
       },{immediate:true});
     },
-    async readProjectFile(environmentId,cwd,relativePath,timeoutMs=6000){
-      const signal=typeof AbortSignal!=='undefined'&&AbortSignal.timeout?AbortSignal.timeout(timeoutMs):undefined;
+    async readProjectFile(environmentId,cwd,relativePath,timeoutMs=6000,externalSignal){
+      const timeout=AbortSignal.timeout(timeoutMs);
+      const signal=externalSignal?AbortSignal.any([timeout,externalSignal]):timeout;
       const res=await runQuery(registry,projectFiles.readFile({
         environmentId,input:{cwd,relativePath,allowMissing:true}
       }),{label:'Read Moze queue snapshot',reportFailure:false,refresh:true,signal});
@@ -88,7 +95,7 @@ export const hashes = {
   [react]: '787a9278d6981362a1abdf7339cb6190bcb3888203cae2617505e704b97d92c5'
 };
 
-function once(src, before, after) {
+export function once(src, before, after) {
   assert.equal(src.split(before).length, 2, before);
   return src.replace(before, () => after);
 }
@@ -122,30 +129,57 @@ export function adaptChat(src, slot) {
   return src;
 }
 
-export function adaptSidebar(src, slot) {
-  const marker = 'function kJ(e){let t=(0,$.c)(15)';
-  src = once(src, marker, 'var T3Status=(' + slot + ')(Z);' + marker);
+export function statusBadge(state, thread, fallback) {
+  return '(0,Q.jsx)(T3Status,{surface:"status",state:' + state + ',thread:' + thread + ',fallback:' + fallback + '})';
+}
+
+export function mountStatusLabel(src, slot, component) {
+  const marker = 'function ' + component + '(e){let t=(0,$.c)';
+  src = once(src, marker + '(15)', 'var T3Status=(' + slot + ')(Z);' + marker + '(17)');
   // Use the shell's existing status. Keep native glyphs, elapsed time and hover actions.
-  const badge = (state, thread, fallback) => '(0,Q.jsx)(T3Status,{surface:"status",state:' + state + ',thread:' + thread + ',fallback:' + fallback + '})';
-  src = once(src,
-    'return t[10]!==s||t[11]!==c||t[12]!==l||t[13]!==n.label?(u=(0,Q.jsxs)(`span`,{className:s,children:[c,n.label,l]}),t[10]=s,t[11]=c,t[12]=l,t[13]=n.label,t[14]=u):u=t[14],u',
-    'return(0,Q.jsxs)(`span`,{className:s,children:[c,' + badge('r', 'i', 'n.label') + ',l]})');
-  src = once(src, 'r?null:Te.label]}', 'r?null:' + badge('Ce', 'S', 'Te.label') + ']}');
+  const cache = 'return t[10]!==s||t[11]!==c||t[12]!==l||t[13]!==n.label';
+  const span = '(u=(0,Q.jsxs)(`span`,{className:s,children:[c,n.label,l]}),t[10]=s,t[11]=c,t[12]=l,t[13]=n.label,t[14]=u):u=t[14],u';
+  return once(src, cache + '?' + span, cache + '||t[15]!==r||t[16]!==i?' + span
+    .replace('c,n.label,l', 'c,' + statusBadge('r', 'i', 'n.label') + ',l')
+    .replace('t[14]=u)', 't[14]=u,t[15]=r,t[16]=i)'));
+}
+
+export function mountQueueShell(src, {shell, layout, provider, router, ref, routeParams, itemKey}) {
+  const marker = 'function ' + shell + '(e){let t=(0,$.c)(35),';
+  const placeholderCss = `[data-t3-queue-shell]:has([data-t3-queue-placeholder]) [data-slot="sidebar-container"]{
+  position:absolute!important;top:0!important;bottom:0!important;height:100%!important;
+}
+[data-t3-queue-shell]:has([data-t3-queue-placeholder]) [data-slot="sidebar-inset"],
+[data-t3-queue-shell]:has([data-t3-queue-placeholder]) [data-slot="sidebar-wrapper"] > main,
+[data-t3-queue-shell]:has([data-t3-queue-placeholder]) [data-slot="sidebar-wrapper"] > div.h-dvh{
+  height:100%!important;max-height:100%!important;min-height:0!important;
+}`;
+  const queueLayout = 'var T3QueueItemKey=(e,t)=>' + itemKey + '(' + ref + '(e,t));' +
+    'function T3QueueLayout({chromeStyle,children}){' +
+    'const router=' + router + '(),navigate=(0,Z.useCallback)((e,t)=>router.navigate({to:`/$environmentId/$threadId`,params:' + routeParams + '(' + ref + '(e,t))}),[router]);' +
+    'const fallback=(0,Z.useMemo)(()=>localStorage.getItem(`t3c-queue-reserved`)===`1`?(0,Q.jsx)(`div`,{"aria-hidden":!0,"data-t3-queue-placeholder":``,' +
+    'style:{flex:`none`,height:`calc(var(--workspace-topbar-height, 40px) + 33px)`},children:(0,Q.jsx)(`style`,{children:' + JSON.stringify(placeholderCss) + '})}):null,[]);' +
+    'return(0,Q.jsxs)(`div`,{"data-t3-queue-shell":``,style:{display:`flex`,flexDirection:`column`,height:`100dvh`,width:`100%`,minHeight:0,overflow:`hidden`,...chromeStyle},' +
+    'children:[(0,Q.jsx)(T3Status,{surface:"queue",navigate,threadItemKey:T3QueueItemKey,fallback}),children]})}';
+  src = once(src, marker, queueLayout + marker);
+  const style = 'let j=A,M=p?`true`:`false`,';
+  src = once(src, style, 'let j=A,T3SidebarStyle=(0,Z.useMemo)(()=>({...j,flex:`1 1 0%`,minHeight:0,height:`auto`,position:`relative`}),[j]),M=p?`true`:`false`,');
+  src = once(src, layout + ',{className:`h-dvh! min-h-0!`,', layout + ',{className:`min-h-0!`,');
+  src = once(src, 'storageKey:`chat_thread_sidebar_open`,style:j,', 'storageKey:`chat_thread_sidebar_open`,style:T3SidebarStyle,');
+  const providerMount = 'B=(0,Q.jsx)(' + provider + ',{value:f,children:z})';
+  return once(src, providerMount, providerMount.replace('children:z', 'children:(0,Q.jsx)(T3QueueLayout,{chromeStyle:D,children:z})'));
+}
+
+export function adaptSidebar(src, slot) {
+  src = mountStatusLabel(src, slot, 'kJ');
+  src = once(src, 'r?null:Te.label]}', 'r?null:' + statusBadge('Ce', 'S', 'Te.label') + ']}');
   const time = '(0,Q.jsx)(fJ,{timestamp:Tf(S)})';
-  src = once(src, 'gr&&Wn!==null?Wn:mr?' + time, 'gr&&Wn!==null?Wn:mr?' + badge('Ce', 'S', time));
+  src = once(src, 'gr&&Wn!==null?Wn:mr?' + time, 'gr&&Wn!==null?Wn:mr?' + statusBadge('Ce', 'S', time));
   const slim = '(0,Q.jsx)(fJ,{timestamp:w===`unsettle`?ru(S):Tf(S)})';
-  src = once(src, slim, badge('Ce', 'S', slim));
+  src = once(src, slim, statusBadge('Ce', 'S', slim));
 
   // Mount the cross-machine read-only 2-row Global Queue Ribbon spanning the full top of the window.
-  src = once(src, 'function Tpe(e){let t=(0,$.c)(35),', 'function Tpe(e){let T3Router=ur(),t=(0,$.c)(35),');
-  src = once(src, 'Wae,{className:`h-dvh! min-h-0!`,', 'Wae,{className:`min-h-0!`,');
-  src = once(src, 'storageKey:`chat_thread_sidebar_open`,style:j,', 'storageKey:`chat_thread_sidebar_open`,style:{...j,flex:`1 1 0%`,minHeight:0,height:`auto`,position:`relative`},');
-  src = once(src,
-    'B=(0,Q.jsx)(EP,{value:f,children:z})',
-    'B=(0,Q.jsx)(EP,{value:f,children:(0,Q.jsxs)(`div`,{"data-t3-queue-shell":``,' +
-    'style:{display:`flex`,flexDirection:`column`,height:`100dvh`,width:`100%`,minHeight:0,overflow:`hidden`,...D},children:[' +
-    '(0,Q.jsx)(T3Status,{surface:"queue",navigate:(e,t)=>T3Router.navigate({to:`/$environmentId/$threadId`,params:wi(Fr(e,t))}),threadItemKey:(e,t)=>Lt(Fr(e,t))}),z]})})');
-  return src;
+  return mountQueueShell(src, {shell:'Tpe', layout:'Wae', provider:'EP', router:'ur', ref:'Fr', routeParams:'wi', itemKey:'Lt'});
 }
 
 // A work row has its own nested virtual list. Use the same scroll key T3 uses

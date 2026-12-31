@@ -33,6 +33,7 @@
 | T3 Code 版本 | 适配器文件 | 生成目录 | 状态 |
 | --- | --- | --- | --- |
 | `0.1.18-nightly.20261224.6746` | `adapters/6746.mjs` | `6746/` | 当前主力（含跨机队列细条） |
+| `0.1.18` | `adapters/0118.mjs` | `0118/` | macOS arm64 Beta / 稳定版，自动探测单 `app.asar` 或双 `app.asar` + `server.asar` |
 | `0.1.18-nightly.20261220.6546` | `adapters/6546.mjs` | `6546/` | 兼容保留 |
 | `0.1.18-nightly.20261220.6517` | `adapters/6517.mjs` | `6517/` | 兼容保留 |
 | `0.1.17-nightly.20261212.6120` | `adapters/6120.mjs` | `6120/` | 兼容保留 |
@@ -58,12 +59,13 @@ cd t3_monitor_plugin
 npm run detect
 ```
 
-脚本会自动探测常见安装路径：
+脚本会自动探测常见安装路径。
+
 - **Windows**：`%LOCALAPPDATA%\Programs\t3code\resources`（以及 `T3 Code` / `T3 Code (Nightly)`）
-- **macOS**：`/Applications/T3 Code (Nightly).app/Contents/Resources` 或 `/Applications/T3 Code.app/Contents/Resources`
+- **macOS** 会搜索 `/Applications` 和 `~/Applications` 下的 `T3 Code (Nightly).app`、`T3 Code (Beta).app` 或 `T3 Code.app` 的 `Contents/Resources`
 - **Linux**：`/opt/T3 Code (Nightly)/resources`、`/opt/T3 Code/resources` 等
 
-如果 T3 Code 安装在自定义路径，可通过环境变量 `T3C_RESOURCES` 指定包含 `app.asar` 与 `server.asar` 的 `resources` 目录：
+如果 T3 Code 安装在自定义路径，可通过环境变量 `T3C_RESOURCES` 指定包含 `app.asar` 的 `resources` 目录。安装包带有 `server.asar` 时，前端资产从该归档读取。
 
 ```powershell
 # Windows (PowerShell)
@@ -84,10 +86,11 @@ T3C_RESOURCES="/path/to/t3code/resources" npm run detect
 npm run install-plugin
 ```
 
-该命令会：
-1. 读取本机官方 `app.asar` 确认 T3 Code 版本号；
-2. 逐文件校验 `server.asar` 内官方前端资产与适配器 SHA-256 指纹；
-3. 在仓库目录下生成对应版本目录（例如 `6517/`）并写入插件模块与版本门禁启动入口。
+构建按以下顺序进行。
+
+1. 读取本机官方 `app.asar` 确认 T3 Code 版本号。
+2. 逐文件校验已探测到的前端归档内的官方资产与适配器 SHA-256 指纹。
+3. 在仓库目录下生成对应版本目录（例如 `0118/`）并写入插件模块与版本门禁启动入口。
 
 如需再次校验生成目录与本机官方安装包的完整性：
 
@@ -115,13 +118,13 @@ git pull
 npm run update-plugin
 ```
 
-- `--update-plugin` 会先用 `vm.SourceTextModule` 检查所有模块语法，按内容哈希写入新模块，再原子替换插件入口 `assets/t3-plugins-v1.js`；
-- 不读取官方安装包，不修改 `index.html`，当前窗口继续运行旧代码，**下一次刷新/重启窗口时自动生效**。
+- 发布前用 Node.js VM 解析并链接插件的完整 ESM 依赖图，检查模块路径及导入导出。按内容哈希写入模块后，再原子替换 `assets/t3-plugins-v1.js`。
+- 自动保留当前及上一代入口所需的模块，清理两代都未引用的哈希模块。当前窗口可以继续运行已加载的代码，**下一次刷新或重启时自动生效**。
 
 ### 停用插件 / 恢复内置前端
 
 - **手动恢复**：在菜单栏点击 **`View → Restore Bundled Frontend`**（Windows 先按 `Alt`）。
-- **自动保护**：当 T3 Code 升级到新版本导致版本不匹配、版本读取失败/超时 8 秒、或入口加载失败时，`desktop-guard.mjs` 会记录错误并自动调用 `restoreBundledFrontend()` 恢复官方内置界面，同时保留本插件源码。
+- 遇到版本不匹配、版本读取失败或超时 8 秒、入口加载失败，或官方渲染器显示 `#boot-error` 时，`desktop-guard.mjs` 会记录错误并调用 `restoreBundledFrontend()` 自动恢复内置界面。
 
 ---
 
@@ -130,9 +133,10 @@ npm run update-plugin
 ### 跨机全局任务队列细条（只读）
 
 - **数据来源与零端口跨机传输**：借助 T3 Code 原生按 `environmentId` 路由的 `projects.readFile` 与 `server.getHostResources` RPC，同时读取本机及已通过 T3 Connect 连接的远端机器工作区内的 `.cache/moze_queue_snapshot.json`（由 `tools/jobq.py` 守护进程自动刷新，或由 `python -B tools/jobq.py snapshot --watch` 生成），无需额外开放端口或配置代理；非 Moze 工作区自动静默隐藏。
+- `jobq` 在跨机读取前生成精简快照，对命令预览、错误信息和最多四行日志中的凭据脱敏。会话索引按环境缓存，会话列表变化时更新。回归测试覆盖 4,800+ 条会话。
 - **始终两行布局与完整交互**：
   - 第一行：多机视角切换（全部机器 / 单机）、CPU/GPU/RAM 实时水位与视图控制（双机双轨、按对话聚合、五车道泳道、收起）。
-  - 第二行：横向彩色任务胶囊流（含对话归属色点、机器短标、阶段 SVG 图标、精简任务名、进度液面填充与耗时、静默预警、Bench 排空闸门）。
+  - 第二行：横向彩色任务胶囊流，显示会话归属、机器短标、阶段、任务名、进度、耗时及排空闸门。胶囊和浮层的进度填充以 `scaleX` 更新，避免每次进度变化触发填充布局。
   - **悬停定位与双向联动**：悬停胶囊展示悬浮详情卡（阻塞因果 X 光高亮阻挡源、进度/ETA、最近 4 行脱敏日志、盯紧状态变更提醒与原位只读日志抽屉），同时自动柔和滚动并高亮左侧会话列表对应对话；反向悬停侧栏对话高亮其名下胶囊；单击直达对话，`Alt+Click` 展开原位日志。
   - **离线优雅降级与零后台开销**：远端机器休眠/断联时保留最近快照与离线标记，重连后自动恢复同步；窗口隐藏时暂停全部轮询。
 
@@ -189,6 +193,7 @@ T3C-Metrics/
 ├── queue-bar.mjs        # 顶部两行全局队列细条、悬停透视卡、泳道与原位日志抽屉
 ├── adapters/
 │   ├── 6746.mjs         # T3 Code 0.1.18-nightly.20261224.6746 适配器（含跨机队列宿主桥接）
+│   ├── 0118.mjs         # T3 Code 0.1.18 macOS arm64 Beta / 稳定版适配器
 │   ├── 6546.mjs         # T3 Code 0.1.18-nightly.20261220.6546 适配器
 │   ├── 6517.mjs         # T3 Code 0.1.18-nightly.20261220.6517 适配器
 │   └── 6120.mjs         # T3 Code 0.1.17-nightly.20261212.6120 适配器
@@ -224,6 +229,8 @@ npm run verify
 npm run test:ui:source   # 在临时目录实时打包源码并验证界面与订阅释放
 npm run test:ui          # 验证已发布的插件资源与异常隔离边界
 ```
+
+离线 Chromium 门禁使用 `6746/` 宿主资产，在 `960×720`、`1250×930` 和 `1440×900` 验证窗口安全区、发送按钮、浮层与提醒的层叠、双机泳道容量及进度动画，并检查亮色主题下的文字对比度。三类故障注入必须各触发一次插件隔离，意外的控制台错误或页面异常会导致验证失败。
 
 > 兼容旧命令：`node --experimental-vm-modules build.mjs --refresh-chat` 与 `--update-plugin` 等价。Node.js 打印的 `ExperimentalWarning: VM Modules` 不影响任何校验结果。
 

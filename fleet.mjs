@@ -59,6 +59,42 @@ function childrenOf(entry){
   return entry.children=children;
 }
 
+const rankOrder=(a,b)=>a.rank-b.rank||(a.key<b.key?-1:a.key>b.key?1:0);
+const time=value=>value==null?NaN:typeof value==='number'?value:value.epochMilliseconds??Date.parse(value);
+const sameLink=(a,b)=>a.parent===b.parent&&a.edge.link===b.edge.link&&
+  a.edge.attempt===b.edge.attempt&&Object.is(time(a.edge.started),time(b.edge.started));
+function prefer(a,b,nodes){
+  if(a.parent!==b.parent)return rankOrder(nodes.get(a.parent),nodes.get(b.parent))<0;
+  if(a.edge.attempt!==b.edge.attempt)return (a.edge.attempt??0)>(b.edge.attempt??0);
+  const started=time(a.edge.started),previous=time(b.edge.started);
+  if(numeric(started)&&numeric(previous)&&started!==previous)return started>previous;
+  return a.edge.link<b.edge.link;
+}
+function removeCycles(nodes){
+  const visited=new Set();
+  for(const start of nodes.values()){
+    let node=start;
+    const path=new Set();
+    while(node&&!visited.has(node.key)&&!path.has(node.key)){
+      path.add(node.key);
+      node=nodes.get(node.parent);
+    }
+    if(node&&path.has(node.key)){
+      // Keep authoritative parentage first. If all links in a cycle have
+      // equal evidence, make the highest-priority root the top of the branch.
+      let root=node;
+      for(let other=nodes.get(node.parent);other!==node;other=nodes.get(other.parent)){
+        if(root.explicit&&!other.explicit||!!root.explicit===!!other.explicit&&rankOrder(other,root)<0)root=other;
+      }
+      root.parent=undefined;
+      root.parentTitle=undefined;
+      root.edge=undefined;
+      root.child=false;
+    }
+    for(const key of path)visited.add(key);
+  }
+}
+
 // Build a reachability set, never reference-count edges. That also releases
 // a whole disconnected branch when the last root leaves, even with cycles.
 export function createFleet(workspace,store,wake){
@@ -87,7 +123,7 @@ export function createFleet(workspace,store,wake){
     invalidate();
   }
   function reconcile(observe,entries){
-    const next=new Map(),containers=new Set(),waitingChildren=new Set();
+    const next=new Map(),containers=new Set(),waitingParents=new Map();
     for(const [environmentId,env] of environments){
       if(env.pending){
         env.shells=new Map();
@@ -97,28 +133,27 @@ export function createFleet(workspace,store,wake){
         }
         env.pending=null;
       }
-      const root=id=>{
+      const root=(id,rank)=>{
         const target={environmentId,threadId:id},key=keyOf(target);
         const shell=env.shells.get(id);
-        if(shell&&!active(shell)&&!shell.runningSubagentCount)return;
-        next.set(key,{key,target,shell});
+        if(next.has(key)||shell&&!active(shell)&&!shell.runningSubagentCount)return;
+        next.set(key,{key,target,shell,rank:rank+(entries.get(key)?.listeners.size?0:1)});
       };
-      for(const id of roots.get(environmentId))root(id);
-      for(const [id,t] of env.shells)if(active(t)||t.runningSubagentCount>0)root(id);
+      for(const id of roots.get(environmentId))root(id,0);
+      for(const [id,t] of env.shells)if(active(t)||t.runningSubagentCount>0)root(id,2);
     }
-    // A visible run can arrive before the shell list catches up. Never
-    // infer locality from a tab alone, especially for a linked environment.
+    // A visible run can arrive before the shell list catches up. Never infer
+    // locality from a tab alone, especially for a linked environment.
     for(const e of entries.values()){
-      if(!e.listeners.size||!e.projection||next.has(e.key))continue;
-      const env=environments.get(e.target.environmentId);
-      if(!env)continue;
+      if(!e.listeners.size||!e.projection||next.has(e.key)||!environments.has(e.target.environmentId))continue;
       const p=e.projection;
       if(busy.has(p.runs.at(-1)?.status)||!p.runs.length&&busy.has(p.providerTurns.at(-1)?.status)||
-        childrenOf(e).some(a=>a.env))next.set(e.key,{key:e.key,target:e.target});
+        childrenOf(e).some(a=>a.env))next.set(e.key,{key:e.key,target:e.target,rank:4});
     }
-    // Map iteration visits children added by their parents, including grandchildren.
-    for(const node of next.values()){
-      if(!node.target)continue;
+    const queue=[...next.values()],visited=new Set();
+    for(let i=0;i<queue.length;i++){
+      const node=queue[i];
+      if(!node.target||visited.has(node.key))continue;
       const {environmentId,threadId}=node.target;
       const env=environments.get(environmentId);
       node.shell??=env.shells.get(threadId);
@@ -127,15 +162,22 @@ export function createFleet(workspace,store,wake){
         continue;
       }
       const previous=nodes.get(node.key);
-      if(previous?.done&&previous.shell?.latestRunId===node.shell?.latestRunId&&
-        previous.edge?.link===node.edge?.link&&previous.edge?.attempt===node.edge?.attempt&&
-        previous.edge?.started===node.edge?.started&&!active(node.shell)){
+      if(previous?.done&&previous.shell?.latestRunId===node.shell?.latestRunId&&!active(node.shell)&&
+        node.incoming?.every(candidate=>previous.incoming?.some(old=>sameLink(candidate,old)))){
         node.done=true;
+        node.thread=previous.thread;
         continue;
       }
+      visited.add(node.key);
       const e=node.entry=observe(node.target);
+      node.thread=e.projection?.thread;
       for(const edge of childrenOf(e)){
-        if(edge.waiting){waitingChildren.add(edge.key);continue}
+        if(edge.waiting){
+          let parents=waitingParents.get(edge.key);
+          if(!parents)waitingParents.set(edge.key,parents=new Set());
+          parents.add(node.key);
+          continue;
+        }
         if(edge.container){
           containers.add(keyOf({environmentId,threadId:edge.id}));
           continue;
@@ -143,28 +185,38 @@ export function createFleet(workspace,store,wake){
         if(!environments.has(edge.env))continue;
         let child=next.get(edge.key);
         if(!child){
-          child={key:edge.key,target:edge.target};
+          child={key:edge.key,target:edge.target,rank:5};
           next.set(edge.key,child);
+          queue.push(child);
         }
-        child.edge=edge;
-        child.parent=node.key;
+        const candidate={parent:node.key,edge};
+        (child.incoming??=[]).push(candidate);
+        if(child.done&&!nodes.get(child.key)?.incoming?.some(old=>sameLink(candidate,old))){
+          child.done=false;
+          queue.push(child);
+        }
       }
     }
     for(const node of next.values()){
       node.container=containers.has(node.key);
-      if(waitingChildren.has(node.key))node.skip=true;
-      const t=node.entry?.projection?.thread;
+      const t=node.thread;
       const origin=t?.delegatedFrom??node.shell?.delegatedFrom;
       const lineage=t?.lineage??node.shell?.lineage;
-      node.child=!!node.edge||!!isChild(t)||!!isChild(node.shell);
-      if(!node.parent&&node.child){
-        const threadId=origin?.threadId??lineage?.parentThreadId;
-        if(threadId){
-          const environmentId=origin?.environmentId??node.target.environmentId;
-          node.parent=keyOf({environmentId,threadId});
-          node.parentTitle=environments.get(environmentId)?.shells.get(threadId)?.title;
-        }
+      const viaLineage=lineage?.workflowStep||lineage?.relationshipToParent==='subagent'&&!lineage.sideChat;
+      const threadId=origin?.threadId??(viaLineage?lineage.parentThreadId:null);
+      const environmentId=origin?.environmentId??node.target?.environmentId;
+      const explicit=threadId?keyOf({environmentId,threadId}):null;
+      node.explicit=explicit&&explicit!==node.key?explicit:null;
+      let chosen;
+      for(const candidate of node.incoming??[]){
+        if(node.explicit&&candidate.parent!==node.explicit)continue;
+        if(!chosen||prefer(candidate,chosen,next))chosen=candidate;
       }
+      node.edge=chosen?.edge;
+      node.parent=node.explicit??chosen?.parent;
+      node.child=!!node.parent||!!isChild(t)||!!isChild(node.shell);
+      const waits=waitingParents.get(node.key);
+      if(waits&&(!node.parent||waits.has(node.parent)))node.skip=true;
       const env=node.target&&environments.get(node.target.environmentId);
       const id=t?.projectId??node.shell?.projectId;
       if(env&&id){
@@ -174,7 +226,9 @@ export function createFleet(workspace,store,wake){
         }
         node.project=env.projects.get(id);
       }
+      if(node.explicit)node.parentTitle=environments.get(environmentId)?.shells.get(threadId)?.title;
     }
+    removeCycles(next);
     nodes=next;
     dirty=false;
   }
@@ -216,14 +270,17 @@ export function createFleet(workspace,store,wake){
       const pending=!m||(!numeric(m.effectiveRate)&&(m.thinking||output||label==='运行中'||label==='输出中'));
       const phase=output?'输出中':label==='输出中'?'暂停':label;
       const model=m?.executedModel||n.edge?.model||m?.requestedModel||t?.modelSelection?.model||'未知模型';
-      rows.push({key:n.key,child:n.child,title:titleOf(n)||'未命名会话',parent:titleOf(parent)||n.parentTitle||t?.delegatedFrom?.title,
+      const row={key:n.key,child:n.child,title:titleOf(n)||'未命名会话',
+        parent:n.parent&&(titleOf(parent)||n.parentTitle||t?.delegatedFrom?.title),
         project:n.project||parent?.project,model,effort:m?.effort||n.edge?.effort,phase,
-        output,pending,estimate,held,rate:m?.effectiveRate??null,reported:m?.reported});
+        output,pending,estimate,held,rate:m?.effectiveRate??null,reported:m?.reported};
+      const old=last?.rows[rows.length];
+      rows.push(old&&sameRow(old,row)?old:row);
     }
     const second=Math.floor(now/1000);
-    if(last&&last.second===second&&last.rows.length===rows.length&&rows.every((r,i)=>sameRow(last.rows[i],r)))return;
-    if(!rows.length&&last?.rows.length===0)return;
-    last=aggregate(rows,second,last??history);
+    const unchanged=last&&last.rows.length===rows.length&&rows.every((r,i)=>last.rows[i]===r);
+    if(unchanged&&(last.second===second||!rows.length))return;
+    last=unchanged?{...last,second,points:trendPoints(last.rows,second,last,last)}:aggregate(rows,second,last??history);
     history=null;
     store.publish(last);
   }
@@ -236,6 +293,24 @@ function sameRow(a,b){
   return a.key===b.key&&a.title===b.title&&a.child===b.child&&a.parent===b.parent&&a.project===b.project&&
     a.model===b.model&&a.effort===b.effort&&a.phase===b.phase&&a.rate===b.rate&&a.reported===b.reported&&
     a.pending===b.pending&&a.output===b.output&&a.estimate===b.estimate&&a.held===b.held;
+}
+
+function trendPoints(rows,second,previous,{rate,partial,estimates,held}){
+  // No interpolated samples across a sleep or a hidden window.
+  const prev=previous?.points.at(-1);
+  let points=previous?.points;
+  if(!prev||prev.second!==second||prev.rate!==rate||prev.partial!==partial||prev.estimates!==estimates||prev.held!==held){
+    points=previous&&second>=previous.second?
+      previous.points.filter(p=>p.second>second-60&&p.second<second):[];
+    // The graph has two opportunities per second. A missing second
+    // sample must not erase a good first one. A confirmed zero still wins.
+    if(rows.length||points.length){
+      const keep=prev?.second===second&&numeric(prev.rate)&&prev.rate>0&&
+        (rate===null||held&&rate===prev.rate&&!prev.held&&!prev.partial);
+      points.push(keep?prev:{second,rate,partial,estimates,held});
+    }
+  }
+  return points;
 }
 
 export function aggregate(rows,second,previous){
@@ -263,20 +338,7 @@ export function aggregate(rows,second,previous){
   }
   const partial=measured<output||pending>0;
   const rate=partial&&!measured&&!estimates&&!held?null:total;
-  // No interpolated samples across a sleep or a hidden window.
-  const prev=previous?.points.at(-1);
-  let points=previous?.points;
-  if(!prev||prev.second!==second||prev.rate!==rate||prev.partial!==partial||prev.estimates!==estimates||prev.held!==held){
-    points=previous&&second>=previous.second?
-      previous.points.filter(p=>p.second>second-60&&p.second<second):[];
-    // The graph has two opportunities per second. A missing second
-    // sample must not erase a good first one. A confirmed zero still wins.
-    if(rows.length||points.length){
-      const keep=prev?.second===second&&numeric(prev.rate)&&prev.rate>0&&
-        (rate===null||held&&rate===prev.rate&&!prev.held&&!prev.partial);
-      points.push(keep?prev:{second,rate,partial,estimates,held});
-    }
-  }
+  const points=trendPoints(rows,second,previous,{rate,partial,estimates,held});
   return {rows,groups:[...groups.values()],second,points,agents,threads:rows.length-agents,
     output,measured,pending,partial,rate,estimates,thinkingTotal,held};
 }

@@ -1,10 +1,21 @@
 // Embedded in the host adapter. Keep this function self-contained.
-export function createPluginSlot(React, observe, load = () => import('./t3-plugins-v1.js?v=' + performance.timeOrigin), workspace) {
+export function createPluginSlot(React, observe, load, workspace) {
   const h = React.createElement;
-  const Plugin = React.lazy(async () => {
-    const { activate } = await load();
-    return { default: activate({ apiVersion: 1, React, observe, workspace }) };
-  });
+  const embedded = load === undefined;
+  // Each compiled chunk can wrap the same React export in a different namespace.
+  if (embedded && React.default?.createElement === h) React = React.default;
+  function loadBundled() {
+    const key = Symbol.for('t3c-metrics.plugin-load.v1');
+    const loads = globalThis[key] ??= new Map();
+    const url = new URL('./t3-plugins-v1.js?v=' + performance.timeOrigin, import.meta.url).href;
+    if (!loads.has(url)) loads.set(url, import(url));
+    return loads.get(url);
+  }
+  const importPlugin = embedded ? loadBundled : load;
+  let pending;
+  const Plugin = React.lazy(() => pending ??= Promise.resolve().then(() => importPlugin()).then(({activate}) => ({
+    default: activate({apiVersion: 1, React, observe, workspace, embedded})
+  })));
 
   // Only cover the optional subtree. Never catch host rendering errors here.
   class PluginBoundary extends React.Component {

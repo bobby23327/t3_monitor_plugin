@@ -270,7 +270,69 @@ const groups=(...ids)=>new Map([['local',new Set(ids)]]);
   s=t.advance();assert.equal(s.estimates,0);
   off();t.closed();
 }
-console.log('Passed: local roots, nested and workflow children, models, partial samples, reasoning, observed waits, settlement, shared subscriptions and teardown.');
+
+{
+  const root=fixture('root'),sub=fixture('sub'),leaf=fixture('leaf'),rival=fixture('rival');
+  root.subagents=[child('sub')];
+  sub.thread.delegatedFrom={threadId:'root',environmentId:'local'};
+  sub.subagents=[child('leaf')];
+  leaf.subagents=[child('root')];
+  rival.subagents=[child('sub')];
+  const t=harness({'local/root':root,'local/sub':sub,'local/leaf':leaf,'local/rival':rival},
+    groups('rival','leaf','sub','root'));
+  const stop=t.monitor(target('root')).subscribe(()=>{});
+  let state=t.advance();
+  assert.equal(state.agents,2);
+  const row=id=>state.rows.find(r=>r.key===JSON.stringify(['local',id]));
+  assert.equal(row('root').child,false);
+  assert.equal(row('root').parent,undefined);
+  assert.equal(row('sub').parent,'Task root');
+  assert.equal(row('leaf').parent,'Task sub');
+  t.update(groups('root','sub','leaf','rival'));
+  state=t.advance();
+  assert.equal(row('root').parent,undefined);
+  assert.equal(row('sub').parent,'Task root');
+  assert.equal(t.advance(),state,'quiet half-second keeps the dashboard snapshot');
+  const next=t.advance();
+  assert.equal(next.rows,state.rows);
+  assert.equal(next.groups,state.groups);
+  assert.notEqual(next.points,state.points);
+  stop();t.closed();
+}
+{
+  const root=fixture('z-root'),sub=fixture('a-sub');
+  root.subagents=[child('a-sub')];
+  sub.subagents=[child('z-root')];
+  const t=harness({'local/z-root':root,'local/a-sub':sub},groups('z-root'),
+    {local:[{id:'a-sub',status:'running'}]});
+  const stops=['z-root','a-sub'].map(id=>t.monitor(target(id)).subscribe(()=>{}));
+  const state=t.advance();
+  assert.equal(state.rows.find(row=>row.title==='Task z-root').child,false);
+  assert.equal(state.rows.find(row=>row.title==='Task a-sub').parent,'Task z-root');
+  stops.forEach(off=>off());t.closed();
+}
+{
+  const root=fixture('root'),worker=fixture('worker');
+  const t=harness({'local/root':root,'local/worker':worker},groups('root','worker'));
+  const stop=t.monitor(target('root')).subscribe(()=>{});
+  t.advance();
+  for(const length of [1,101]){
+    t.put('local/worker',{turnItems:[message('a'.repeat(length))]});
+    t.advance();
+  }
+  const row=()=>t.get().rows.find(r=>r.title==='Task worker');
+  assert.equal(Math.round(row().rate),54);
+  t.put('local/worker',{turnItems:[{type:'command_execution',id:'tool',runId:'r',startedAt:3500,status:'running'}]});
+  for(let i=0;i<29;i++)t.advance();
+  assert.equal(Math.round(row().held.rate),54);
+  const stale=t.advance();
+  assert.equal(row().rate,null);
+  assert.equal(row().held,null);
+  assert.equal(stale.held,0);
+  assert.equal(row().phase,'工具中');
+  stop();t.closed();
+}
+console.log('Passed: fleet hierarchy, cycle handling, quiet snapshots, held-rate expiry, reasoning, waits, settlement and teardown.');
 
 if(process.argv.includes('--bench')){
   const data={},ids=[];

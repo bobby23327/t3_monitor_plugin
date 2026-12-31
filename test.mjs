@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {summarize,speed,agents,createMonitor} from './monitor.mjs';
+import {summarize,speed,agents,createMonitor,createPluginApi} from './monitor.mjs';
 const p={thread:{id:'p'},runs:[{id:'r',requestedAt:{epochMilliseconds:1000},status:'running',rootNodeId:'main',providerThreadId:'codex'},{id:'later',status:'queued'}],attempts:[{runId:'r',id:'a'}],nodes:[],providerThreads:[],providerTurns:[{nodeId:'old',tokenUsage:{inputTokens:500}}],turnItems:[],subagents:[]};
 assert.equal(summarize(p,2000).input,undefined);
 p.providerTurns.push({runAttemptId:'a',tokenUsage:{usedTokens:123,maxTokens:246,inputTokens:80,cachedInputTokens:60}});
@@ -43,6 +43,18 @@ assert.equal(child.ttft,1000);
 assert.equal(child.active,true);
 assert.equal(summarize({...p,providerTurns:[{nodeId:'main',turnTokenUsage:{usageStatus:'unavailable'}}]},9000).cache,null);
 assert.equal(summarize({...p,runs:[{id:'new',status:'running',requestedAt:4500}]},5100).stream,null);
+
+for(const [input,cached,expectedCached,hit] of [[80,-5,0,0],[80,100,80,100],[0,1,0,null],[Infinity,2,undefined,null],[80,NaN,undefined,null]]){
+  const tokens={...p,providerTurns:[{nodeId:'main',tokenUsage:{inputTokens:input,cachedInputTokens:cached}}]};
+  const summary=summarize(tokens,9000);
+  assert.equal(summary.cached,expectedCached);
+  assert.equal(summary.cache,hit);
+}
+const api=createPluginApi({apiVersion:1,React:{}});
+assert.ok(Object.isFrozen(api));
+assert.deepEqual(Object.keys(api),['apiVersion','React','dashboard','monitor','agents','seconds','activity','checkCommand','conflicts','gantt']);
+assert.equal(typeof api.gantt.summary,'function');
+
 // Deterministic burst test. Two views of the same thread share all work.
 let now=1000, scheduled=null, handler, reads=0, subscriptions=0, releases=0;
 const clock={Date:{now:()=>now},setTimeout(fn,ms){
@@ -71,7 +83,8 @@ advance();assert.equal(panel.get().info.tool,500);
 assert.equal(reads,1);
 now+=65;
 for(let i=1;i<=1000;i++) {
-  items=[items[0],{type:'assistant_message',text:'a'.repeat(i),runId:'r',startedAt:1500,status:'running'}];
+  items=[items[0],{type:'assistant_message',text:'a'.repeat(i),runId:'r',startedAt:1500,status:'running'},
+    {type:'command_execution',runId:'r',status:'running',startedAt:1530}];
   observed.get('p')(stream);
 }
 assert.equal(reads,2); // Only the first text arrival needed a lookup.
@@ -142,14 +155,57 @@ usageAt(undefined,50,20);advance();assert.deepEqual(report(),previousReport);
 usageAt(6500,100,4);advance();assert.deepEqual(report(),previousReport);
 usageAt(8000,55,0);advance();assert.equal(report().rate,55);
 page.hidden=true;handler();usageAt(10000,130,40);
-page.hidden=false;handler();assert.equal(report().rate,55);
+page.hidden=false;handler();assert.equal(report(),null);
 usageAt(11000,66,60);advance();assert.equal(report().rate,66);
 usageAt(12000,49,21);usageAt(12500,0,0);advance();
 assert.equal(report().rate,49);
 assert.equal(report().reasoning,21);
 assert.equal(report().at,12000);
-turn.id='new';usageAt(13000,70,0);advance();assert.equal(report(),null);
-turn.nativeTurnRef={driver:'other'};usageAt(14000,72,50);advance();
-assert.equal(report(),null);
+
+turn.model='new-model';
+push(fixture);advance();assert.equal(report(),null);
+usageAt(13500,100,50);advance();assert.equal(report().rate,100);
+fixture.runs=[{...run,activeAttemptId:'retry'}];
+push(fixture);advance();assert.equal(report(),null);
+usageAt(14500,100,50);advance();assert.equal(report().rate,100);
+// The disconnect and reconnect both occur before the next sample.
+push(null);push(fixture);advance();assert.equal(report(),null);
+usageAt(15500,100,50);advance();assert.equal(report().rate,100);
+turn.id='new';
+usageAt(16500,100,50);advance();assert.equal(report(),null);
+turn.nativeTurnRef={driver:'other'};
+usageAt(17500,100,50);advance();assert.equal(report(),null);
 detach();assert.equal(scheduled,null);
-console.log('Metrics checks passed. 1000 events, 1 batched calculation. No timer when hidden or idle.');
+
+// A model change with no usage report yet starts a new interval even
+// when the provider turn ID and old turn start time are unchanged.
+{
+  const oldTurn={...turn,id:'reused',model:'before',startedAt:now-1000,nativeTurnRef:{driver:'codex'}};
+  const data={...fixture,providerTurns:[oldTurn],turnItems:[]};
+  let emit;
+  const store=createMonitor((target,notify)=>{emit=notify;emit(data);return ()=>{}},page,clock)(target);
+  const off=store.subscribe(()=>{});
+  const change=now;
+  const next={...oldTurn,model:'after',tokenUsage:undefined};
+  data.providerTurns=[next];emit(data);advance();
+  assert.equal(store.get().info.reported,null);
+  data.providerTurns=[{...next,tokenUsage:{updatedAt:change+1000,outputTokens:100,reasoningOutputTokens:0}}];
+  emit(data);advance();
+  assert.equal(store.get().info.reported.from,change);
+  assert.equal(store.get().info.reported.rate,100);
+  off();
+}
+
+const commonTurn={...turn,id:'parallel',nativeTurnRef:{driver:'codex'}};
+const parallelTool={type:'command_execution',providerTurnId:'parallel',runId:'r',status:'completed',
+  startedAt:1000,completedAt:1500};
+const parallelText={id:'body',type:'assistant_message',providerTurnId:'parallel',runId:'r',status:'running',
+  startedAt:1000,text:'The model is still generating'};
+const evidence={id:'parallel',sample:{from:1000,at:2000,output:100,reasoning:0}};
+const during=turnItems=>summarize({...fixture,providerTurns:[commonTurn],turnItems},2000,evidence).reported;
+assert.equal(during([parallelTool]).rate,200);
+assert.equal(during([parallelText,parallelTool]).rate,100);
+assert.equal(during([{...parallelText,startedAt:1250},parallelTool]).waitMs,250);
+assert.equal(during([{...parallelTool,delivery:'async'}]).waitMs,0);
+assert.equal(during([{...parallelTool,status:'running',completedAt:null}]).waitMs,0);
+console.log('Metrics checks passed. Batched first text, report boundaries, parallel generation, cache limits and timer lifecycle.');

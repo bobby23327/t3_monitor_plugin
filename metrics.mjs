@@ -14,15 +14,17 @@ function reportHint(r){
     '\n按用量上报时间计算，可能包含首字和网络延迟';
 }
 const numberStyle={color:'var(--foreground)',fontWeight:500};
-export function createMetrics({React,monitor,agents,seconds},widgets) {
+export function createMetrics({React,monitor,seconds},widgets) {
   const {createElement:h,useState,useEffect,useRef,useMemo,useSyncExternalStore}=React;
-  function useMetrics(target) {
-    const store=useMemo(()=>monitor(target),[target.environmentId,target.threadId]);
-    const snapshot=useSyncExternalStore(store.subscribe,store.get);
-    return [snapshot,snapshot?.info];
+  function useStore(target) {
+    return useMemo(()=>monitor(target),[target.environmentId,target.threadId]);
+  }
+  function fixed(value,width='6ch',fontWeight=numberStyle.fontWeight) {
+    return h('span',{style:{...numberStyle,fontWeight,display:'inline-block',inlineSize:width,textAlign:'right',
+      overflow:'hidden',textOverflow:'ellipsis',verticalAlign:'bottom'}},value);
   }
   function metric(key,label,value,title) {
-    return h('span',{key,title,style:{whiteSpace:'nowrap'}},label+' ',h('span',{style:numberStyle},value));
+    return h('span',{key,title,style:{whiteSpace:'nowrap'}},label+' ',fixed(value));
   }
   function values(m,compact,arrow) {
     const estimated=!num(m.rate)&&num(m.thinkingRate);
@@ -31,15 +33,15 @@ export function createMetrics({React,monitor,agents,seconds},widgets) {
     return [
       !compact&&h('span',{key:'status'},arrow,m.label),
       h('span',{key:'speed',title:hint,'data-t3-held':m.held?'true':undefined,'data-t3-tps':'',
-        style:{...numberStyle,fontWeight:600}},'TPS ',rate(m.effectiveRate)),
+        style:{...numberStyle,fontWeight:600}},'TPS ',fixed(rate(m.effectiveRate),'9ch',600)),
       h('span',{key:'reported','data-t3-reported':'',title:reportHint(m.reported)},'上报 TPS ',
-        h('span',{style:numberStyle},rate(m.reported?.rate))),
+        fixed(rate(m.reported?.rate),'9ch')),
       metric('first','首字',m.first,'从发出请求到首段可见回复，≈ 表示按消息时间估算'),
       metric('cache','缓存',pc(m.cache),m.scope+'的缓存读取量占输入量的比例'),
       h('span',{key:'tokens',style:{display:'inline-flex',gap:10}},
         metric('input','↑',count(m.input),m.scope+'输入 Token'),
         metric('output','↓',count(m.output),m.scope+'输出 Token')),
-      h('span',{key:'time',title:'整轮耗时'},seconds(m.elapsed))
+      h('span',{key:'time',title:'整轮耗时'},fixed(seconds(m.elapsed),'8ch'))
     ];
   }
   function UsageRow({name,card,m}) {
@@ -49,11 +51,19 @@ export function createMetrics({React,monitor,agents,seconds},widgets) {
       ...(m?values(m,card):['暂无用量']));
   }
   const Child=React.memo(function Child({target,name,card,hidden,updateRate,onSettled}) {
-    const [snapshot,m]=useMetrics(target);
+    const store=useStore(target);
+    const readRate=useMemo(()=>()=>{
+      const m=store.get()?.info;
+      return m?.active?m.effectiveRate??undefined:undefined;
+    },[store]);
+    // The folded strip keeps its sum live through a scalar subscription.
+    const value=useSyncExternalStore(store.subscribe,hidden?readRate:store.get);
+    const snapshot=hidden?null:value, m=snapshot?.info;
+    const liveRate=hidden?value:m?.active?m.effectiveRate??undefined:undefined;
     const id=target.environmentId+':'+target.threadId;
     useEffect(()=>{
-      updateRate?.(id,m?.active?m.effectiveRate??undefined:undefined);
-    },[id,updateRate,m?.active,m?.effectiveRate]);
+      updateRate?.(id,liveRate);
+    },[id,updateRate,liveRate]);
     useEffect(()=>()=>updateRate?.(id,undefined),[id,updateRate]);
     useEffect(()=>{
       if(!onSettled||!snapshot?.thread||m?.active)return;
@@ -76,12 +86,14 @@ export function createMetrics({React,monitor,agents,seconds},widgets) {
       '查看用量 ›');
   });
   function Panel({target}) {
-    const [,m]=useMetrics(target);
+    const store=useStore(target);
+    const m=useSyncExternalStore(store.subscribe,store.get)?.info;
     const [open,setOpen]=useState(false);
     const rates=useRef(new Map());
     const {children,running}=useMemo(()=>({children:m?.workers.filter(a=>a.target)??[],
       running:m?.workers.filter(generating).length??0}),[m?.workers]);
-    const [,refresh]=useState(0);
+    const [rateVersion,refresh]=useState(0);
+    const show=React.useCallback(()=>setOpen(true),[]);
     const updateRate=React.useCallback((id,value)=>{
       const old=rates.current.get(id);
       if(value===old)return;
@@ -93,20 +105,19 @@ export function createMetrics({React,monitor,agents,seconds},widgets) {
       h(Child,{target:a.target,name:a.name,updateRate,hidden:!open,key:a.key}):
       open&&h(History,{target:a.target,name:a.name,key:JSON.stringify([m.id,a.key,a.signature,a.start,a.end])})),
       [children,open,updateRate,m?.id]);
+    const childRate=useMemo(()=>children.reduce((sum,a)=>generating(a)?
+      sum+(rates.current.get(a.target.environmentId+':'+a.target.threadId)??0):sum,0),[children,rateVersion]);
     if(!m) return null;
-    let total=m.effectiveRate??0;
-    for(const a of children){
-      if(!generating(a))continue;
-      total+=rates.current.get(a.target.environmentId+':'+a.target.threadId)??0;
-    }
+    const total=(m.effectiveRate??0)+childRate;
     return h('section',{'data-t3-metrics':'tps',className:'text-muted-foreground bg-background',
       style:{margin:'0 2px 5px',padding:'2px 9px',border:'1px solid var(--border)',borderRadius:10}},
       h('div',{style:{display:'flex',alignItems:'center',gap:8}},
       h('button',{type:'button','aria-expanded':open,onClick:()=>setOpen(v=>!v),
         style:{...strip,flex:1,cursor:'pointer',textAlign:'left',flexWrap:'wrap',gap:'0 14px',justifyContent:'space-between'}},
-        ...values(running&&!m.active&&m.label==='已完成'?{...m,label:'子任务运行中'}:m,false,h('span',{style:{marginRight:6,color:m.active||running?'#16a36e':'inherit'}},open?'▾':'▸')),
+        ...values(running&&!m.active&&m.label==='已完成'?{...m,label:'子任务运行中'}:m,false,
+          h('span',{style:{marginRight:6,color:m.active||running?'var(--success-foreground,var(--foreground))':'inherit'}},open?'▾':'▸')),
       m.workers.length>0&&h('span',{title:'运行中 / 本轮子 Agent。Σ 为本会话与直接子 Agent 的速度总和'},'Agents '+running+'/'+m.workers.length+(running&&total>0?'  Σ '+rate(total):''))),
-      h(widgets.warning,{target,workers:m.workers,onClick:()=>setOpen(true)}),
+      h(widgets.warning,{target,workers:m.workers,onClick:show}),
       h(widgets.trigger,{target})),
       open&&h('div',{'data-t3-details':'',style:{...strip,display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 110px),1fr))',gap:'0 12px',padding:'3px 0 2px',borderTop:'1px solid var(--border)'}},
         metric('reasoning','推理',count(m.reasoning),m.scope+'推理 Token'),
